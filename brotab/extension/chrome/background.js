@@ -369,8 +369,53 @@ console.log("Detecting browser");
 var port = undefined;
 var tabs = undefined;
 var browserTabs = undefined;
+var connected = false;
+var lastConnectAttempt = 0;
 const NATIVE_APP_NAME = 'brotab_mediator';
-reconnect();
+const KEEPALIVE_ALARM = 'brotab-keepalive';
+// Under MV3 the service worker is evicted once it goes idle, which closes the
+// native port and kills the mediator. Alarms fire in a terminated worker and
+// restart it, so this is what resurrects the connection. Chrome clamps the
+// period to a 30 second floor.
+const KEEPALIVE_PERIOD_MINUTES = 0.5;
+// A failed connectNative() surfaces as an immediate onDisconnect. Without a
+// floor between attempts that becomes a tight loop spawning one mediator
+// process per iteration.
+const RECONNECT_BACKOFF_MS = 5000;
+
+// Only connects when there is no live port, so repeated alarm fires and
+// disconnect callbacks cannot stack up duplicate mediators.
+function ensureConnected(reason) {
+  if (connected) {
+    return;
+  }
+  const now = Date.now();
+  if (now - lastConnectAttempt < RECONNECT_BACKOFF_MS) {
+    console.log("Skipping reconnect (" + reason + "): backing off");
+    return;
+  }
+  lastConnectAttempt = now;
+  console.log("Reconnecting (" + reason + ")");
+  reconnect();
+}
+
+// These listeners must be registered at the top level: they are what makes the
+// worker wakeable after eviction, and MV2's persistent background page is gone.
+if (typeof chrome !== 'undefined' && chrome.alarms) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === KEEPALIVE_ALARM) {
+      ensureConnected('keepalive alarm');
+    }
+  });
+  chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: KEEPALIVE_PERIOD_MINUTES });
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.onStartup) {
+  chrome.runtime.onStartup.addListener(() => ensureConnected('browser startup'));
+  chrome.runtime.onInstalled.addListener(() => ensureConnected('extension installed'));
+}
+
+ensureConnected('service worker start');
 
 function bindPortListeners(currentPort) {
   currentPort.onMessage.addListener((command) => {
@@ -449,13 +494,15 @@ function bindPortListeners(currentPort) {
 
   currentPort.onDisconnect.addListener(function() {
     console.log("Disconnected");
+    connected = false;
+    port = undefined;
     if (chrome.runtime.lastError) {
       console.warn("Reason: " + chrome.runtime.lastError.message);
     } else {
       console.warn("lastError is undefined");
     }
     console.log("Trying to reconnect");
-    reconnect();
+    ensureConnected('disconnect');
   });
 }
 
@@ -469,12 +516,14 @@ function reconnect() {
     port = chrome.runtime.connectNative(NATIVE_APP_NAME);
     console.log("It's Chrome/Chromium: " + port);
     browserTabs = new ChromeTabs(chrome);
+    connected = true;
     bindPortListeners(port);
 
   } else if (isFirefox) {
     port = browser.runtime.connectNative(NATIVE_APP_NAME);
     console.log("It's Firefox: " + port);
     browserTabs = new FirefoxTabs(browser);
+    connected = true;
     bindPortListeners(port);
 
   } else {

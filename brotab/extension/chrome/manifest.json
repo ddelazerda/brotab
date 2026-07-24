@@ -10,7 +10,7 @@
   "icons": {
     "128": "brotab-icon-128x128.png"
   },
-  "permissions": ["activeTab", "nativeMessaging", "scripting", "tabs"],
+  "permissions": ["alarms", "activeTab", "nativeMessaging", "scripting", "tabs"],
   "host_permissions": ["<all_urls>"],
   "short_name": "BroTab"
 }
